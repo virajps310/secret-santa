@@ -1,0 +1,96 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
+import { requireUser } from "@/lib/auth";
+import { sql } from "@/lib/db";
+import { pickGiftee } from "@/lib/draw";
+import { assignmentsOf, getGifteeFor, listParticipants } from "@/lib/queries";
+import {
+  MAX_WISHLIST_ITEMS,
+  MAX_WISHLIST_TEXT,
+  type ActionResult,
+} from "@/lib/types";
+
+const wishlistSchema = z
+  .array(z.string().trim().max(MAX_WISHLIST_TEXT))
+  .max(MAX_WISHLIST_ITEMS, `Max ${MAX_WISHLIST_ITEMS} items`);
+
+export async function saveWishlistAction(items: string[]): Promise<ActionResult> {
+  const user = await requireUser();
+  const parsed = wishlistSchema.safeParse(items);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0].message };
+
+  const clean = parsed.data.filter(Boolean);
+  const db = sql();
+  await db.transaction([
+    db`DELETE FROM wishlist_items WHERE user_id = ${user.id}`,
+    ...clean.map(
+      (text, i) =>
+        db`INSERT INTO wishlist_items (user_id, position, text) VALUES (${user.id}, ${i}, ${text})`,
+    ),
+  ]);
+  revalidatePath("/wishlist");
+  revalidatePath("/");
+  return { ok: true };
+}
+
+export async function setPurchasedAction(purchased: boolean): Promise<ActionResult> {
+  const user = await requireUser();
+  if (!user.giftee_id) return { ok: false, error: "Spin the wheel first." };
+  await sql()`UPDATE users SET purchased = ${purchased} WHERE id = ${user.id}`;
+  revalidatePath("/");
+  return { ok: true };
+}
+
+const MAX_SPIN_RETRIES = 5;
+const UNIQUE_VIOLATION = "23505";
+const FOREIGN_KEY_VIOLATION = "23503";
+
+/** Server decides the pick; the wheel on the client only animates to it. */
+export async function spinAction(): Promise<ActionResult<{ name: string }>> {
+  const user = await requireUser();
+  if (user.is_admin) return { ok: false, error: "Admins do not take part in the draw." };
+
+  const existing = await getGifteeFor(user);
+  if (existing) return { ok: true, data: { name: existing.name } };
+
+  const db = sql();
+  for (let attempt = 0; attempt < MAX_SPIN_RETRIES; attempt++) {
+    const participants = await listParticipants();
+    const ids = participants.map((p) => p.id);
+    const current = assignmentsOf(participants);
+    if (user.id in current) break; // got a pick meanwhile; read it below
+    const pick = pickGiftee(user.id, ids, current);
+    if (!pick) {
+      return {
+        ok: false,
+        error: "No valid pick left right now. Please ask the admin to use \"Draw for them\".",
+      };
+    }
+    try {
+      // Serialise spins and only write if nobody else spun since we read the state.
+      // Without this, two simultaneous spins could leave the last person with only themself.
+      // (Two statements, so the second gets a fresh snapshot once the lock is held.)
+      const [, rows] = await db.transaction([
+        db`SELECT pg_advisory_xact_lock(7311)`,
+        db`UPDATE users SET giftee_id = ${pick}
+           WHERE id = ${user.id} AND giftee_id IS NULL
+             AND (SELECT count(*) FROM users WHERE giftee_id IS NOT NULL) = ${Object.keys(current).length}
+           RETURNING giftee_id`,
+      ]);
+      if (rows.length === 0) continue; // state moved under us: re-read and retry
+      const chosen = participants.find((p) => p.id === pick)!;
+      revalidatePath("/");
+      return { ok: true, data: { name: chosen.name } };
+    } catch (err) {
+      // Someone took this person a split second ago (23505) or they were just deleted (23503): pick again.
+      const code = (err as { code?: string }).code;
+      if (code !== UNIQUE_VIOLATION && code !== FOREIGN_KEY_VIOLATION) throw err;
+    }
+  }
+
+  const rows = await sql()`SELECT u.name FROM users me JOIN users u ON u.id = me.giftee_id WHERE me.id = ${user.id}`;
+  if (rows[0]) return { ok: true, data: { name: rows[0].name as string } };
+  return { ok: false, error: "Draw is busy. Please try again." };
+}

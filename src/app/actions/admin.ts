@@ -1,0 +1,365 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import { z } from "zod";
+import { hashPassword, requireAdmin, requireSuperAdmin } from "@/lib/auth";
+import { sql } from "@/lib/db";
+import { pickGiftee, planDraw, planManualAssign } from "@/lib/draw";
+import { generatePassword, uniqueUsername } from "@/lib/passwords";
+import { assignmentsOf, listParticipants, type Participant } from "@/lib/queries";
+import type { ActionResult } from "@/lib/types";
+
+const MAX_BULK_USERS = 100;
+const MAX_NAME_LENGTH = 80;
+const UNIQUE_VIOLATION = "23505";
+
+export interface CreatedUser {
+  name: string;
+  username: string;
+  password: string;
+}
+
+function refresh() {
+  revalidatePath("/", "layout");
+}
+
+function pickRandom<T>(items: readonly T[]): T | undefined {
+  return items.length ? items[Math.floor(Math.random() * items.length)] : undefined;
+}
+
+/** Turns a unique-violation (live spin raced us) into a friendly result; rethrows anything else. */
+async function guardConflict(run: () => Promise<ActionResult>): Promise<ActionResult> {
+  try {
+    return await run();
+  } catch (err) {
+    if ((err as { code?: string }).code === UNIQUE_VIOLATION) {
+      return { ok: false, error: "A live spin changed the draw at the same moment. Please try again." };
+    }
+    throw err;
+  }
+}
+
+// ---------- users ----------
+
+export async function createUsersAction(
+  namesText: string,
+): Promise<ActionResult<{ created: CreatedUser[] }>> {
+  await requireAdmin();
+  const names = namesText
+    .split(/\r?\n/)
+    .map((n) => n.trim())
+    .filter(Boolean);
+  if (names.length === 0) return { ok: false, error: "Paste at least one name." };
+  if (names.length > MAX_BULK_USERS) {
+    return { ok: false, error: `Max ${MAX_BULK_USERS} names at a time.` };
+  }
+  if (names.some((n) => n.length > MAX_NAME_LENGTH)) {
+    return { ok: false, error: `Names must be under ${MAX_NAME_LENGTH} characters.` };
+  }
+
+  const db = sql();
+  const existing = await db`SELECT username FROM users`;
+  const taken = new Set(existing.map((r) => r.username as string));
+
+  const created: CreatedUser[] = [];
+  for (const name of names) {
+    const username = uniqueUsername(name, taken);
+    taken.add(username);
+    created.push({ name, username, password: generatePassword() });
+  }
+  const hashes = await Promise.all(created.map((u) => hashPassword(u.password)));
+
+  try {
+    await db.transaction(
+      created.map(
+        (u, i) =>
+          db`INSERT INTO users (username, name, password_hash, must_change)
+             VALUES (${u.username}, ${u.name}, ${hashes[i]}, true)`,
+      ),
+    );
+  } catch (err) {
+    if ((err as { code?: string }).code === UNIQUE_VIOLATION) {
+      return { ok: false, error: "Someone else just added users. Reload and try again." };
+    }
+    throw err;
+  }
+  refresh();
+  return { ok: true, data: { created } };
+}
+
+const idSchema = z.string().uuid();
+
+export async function resetPasswordAction(
+  userId: string,
+): Promise<ActionResult<{ password: string }>> {
+  await requireAdmin();
+  if (!idSchema.safeParse(userId).success) return { ok: false, error: "Bad user id." };
+  const password = generatePassword();
+  const hash = await hashPassword(password);
+  const rows = await sql()`UPDATE users
+    SET password_hash = ${hash}, must_change = true, token_version = token_version + 1,
+        failed_attempts = 0, locked_until = NULL
+    WHERE id = ${userId} AND NOT is_admin RETURNING id`;
+  if (rows.length === 0) return { ok: false, error: "User not found." };
+  return { ok: true, data: { password } };
+}
+
+export async function deleteUserAction(userId: string): Promise<ActionResult> {
+  await requireAdmin();
+  if (!idSchema.safeParse(userId).success) return { ok: false, error: "Bad user id." };
+  const db = sql();
+  await db.transaction([
+    // Anyone who drew this person must spin again.
+    db`UPDATE users SET purchased = false WHERE giftee_id = ${userId}`,
+    db`DELETE FROM users WHERE id = ${userId} AND NOT is_admin`,
+  ]);
+  refresh();
+  return { ok: true };
+}
+
+// ---------- draw ----------
+
+export type DrawScope = { scope: "all" } | { scope: "user"; userId: string };
+
+function validScope(s: DrawScope): boolean {
+  return s.scope === "all" || idSchema.safeParse(s.userId).success;
+}
+
+/** Everyone without a pick gets one. */
+async function fillAll(participants: Participant[]): Promise<ActionResult> {
+  const ids = participants.map((p) => p.id);
+  const current = assignmentsOf(participants);
+  const plan = planDraw(ids, current);
+  if (!plan) {
+    return { ok: false, error: "No valid draw possible with the current picks. Use Redraw all." };
+  }
+  const db = sql();
+  const fresh = Object.entries(plan).filter(([spinner]) => !(spinner in current));
+  if (fresh.length > 0) {
+    await db.transaction(
+      fresh.map(
+        ([spinner, giftee]) =>
+          db`UPDATE users SET giftee_id = ${giftee} WHERE id = ${spinner} AND giftee_id IS NULL`,
+      ),
+    );
+  }
+  return { ok: true };
+}
+
+/**
+ * Give one person a pick. If a normal pick is impossible (e.g. they joined after a full
+ * draw, so only they are left), slot them into an existing pair: Y -> G becomes Y -> user -> G.
+ */
+async function assignOne(userId: string, participants: Participant[]): Promise<ActionResult> {
+  const me = participants.find((p) => p.id === userId);
+  if (!me) return { ok: false, error: "User not found." };
+  if (me.giftee_id) return { ok: true }; // spun in the meantime, nothing to do
+
+  const db = sql();
+  const pick = pickGiftee(
+    userId,
+    participants.map((p) => p.id),
+    assignmentsOf(participants),
+  );
+  if (pick) {
+    await db`UPDATE users SET giftee_id = ${pick} WHERE id = ${userId} AND giftee_id IS NULL`;
+    return { ok: true };
+  }
+
+  const donor = pickRandom(
+    participants.filter((p) => p.id !== userId && p.giftee_id && p.giftee_id !== userId),
+  );
+  if (!donor) return { ok: false, error: "Need at least two participants to draw." };
+  await db.transaction([
+    db`UPDATE users SET giftee_id = NULL, purchased = false WHERE id = ${donor.id}`,
+    db`UPDATE users SET giftee_id = ${donor.giftee_id} WHERE id = ${userId}`,
+    db`UPDATE users SET giftee_id = ${userId} WHERE id = ${donor.id}`,
+  ]);
+  return { ok: true };
+}
+
+/** New pick for one person by swapping giftees with another pair (everyone else keeps theirs). */
+async function swapOne(userId: string, participants: Participant[]): Promise<ActionResult> {
+  const me = participants.find((p) => p.id === userId);
+  if (!me) return { ok: false, error: "User not found." };
+  if (!me.giftee_id) return assignOne(userId, participants);
+
+  const other = pickRandom(
+    participants.filter(
+      (p) =>
+        p.id !== userId &&
+        p.giftee_id &&
+        p.giftee_id !== userId && // I must not end up with myself
+        me.giftee_id !== p.id, // they must not end up with themself
+    ),
+  );
+  if (!other) return { ok: false, error: "No one to swap with. Use Redraw all." };
+
+  const db = sql();
+  await db.transaction([
+    db`UPDATE users SET giftee_id = NULL, purchased = false WHERE id IN (${userId}, ${other.id})`,
+    db`UPDATE users SET giftee_id = ${other.giftee_id} WHERE id = ${userId}`,
+    db`UPDATE users SET giftee_id = ${me.giftee_id} WHERE id = ${other.id}`,
+  ]);
+  return { ok: true };
+}
+
+/** Fresh random draw for everyone, computed first and applied in one transaction. */
+async function redrawEveryone(participants: Participant[]): Promise<ActionResult> {
+  const plan = planDraw(
+    participants.map((p) => p.id),
+    {},
+  );
+  if (!plan) return { ok: false, error: "Need at least two participants to draw." };
+  const db = sql();
+  await db.transaction([
+    db`UPDATE users SET giftee_id = NULL, purchased = false WHERE NOT is_admin`,
+    ...Object.entries(plan).map(
+      ([spinner, giftee]) => db`UPDATE users SET giftee_id = ${giftee} WHERE id = ${spinner}`,
+    ),
+  ]);
+  return { ok: true };
+}
+
+/** Admin draws for everyone (or one user) who has not spun yet. */
+export async function autoDrawAction(s: DrawScope): Promise<ActionResult> {
+  await requireSuperAdmin();
+  if (!validScope(s)) return { ok: false, error: "Bad request." };
+  const result = await guardConflict(async () => {
+    const participants = await listParticipants();
+    return s.scope === "all" ? fillAll(participants) : assignOne(s.userId, participants);
+  });
+  refresh();
+  return result;
+}
+
+/** Clear picks so people can spin again. */
+export async function resetDrawAction(s: DrawScope): Promise<ActionResult> {
+  await requireSuperAdmin();
+  if (!validScope(s)) return { ok: false, error: "Bad request." };
+  const db = sql();
+  if (s.scope === "all") {
+    await db`UPDATE users SET giftee_id = NULL, purchased = false WHERE NOT is_admin`;
+  } else {
+    await db`UPDATE users SET giftee_id = NULL, purchased = false
+             WHERE id = ${s.userId} AND NOT is_admin`;
+  }
+  refresh();
+  return { ok: true };
+}
+
+/** All: new random draw for everyone. One person: swap with another pair. */
+export async function redrawAction(s: DrawScope): Promise<ActionResult> {
+  await requireSuperAdmin();
+  if (!validScope(s)) return { ok: false, error: "Bad request." };
+  const result = await guardConflict(async () => {
+    const participants = await listParticipants();
+    return s.scope === "all" ? redrawEveryone(participants) : swapOne(s.userId, participants);
+  });
+  refresh();
+  return result;
+}
+
+/** Superadmin decides: `giverId` gets `targetId` (swapping with whoever held the target). */
+export async function assignPairAction(giverId: string, targetId: string): Promise<ActionResult> {
+  await requireSuperAdmin();
+  if (!idSchema.safeParse(giverId).success || !idSchema.safeParse(targetId).success) {
+    return { ok: false, error: "Bad request." };
+  }
+  const participants = await listParticipants();
+  const plan = planManualAssign(
+    participants.map((p) => p.id),
+    assignmentsOf(participants),
+    giverId,
+    targetId,
+  );
+  if (!plan.ok) return plan;
+
+  const entries = Object.entries(plan.changes);
+  if (entries.length === 0) return { ok: true };
+
+  const db = sql();
+  const result = await guardConflict(async () => {
+    await db.transaction([
+      // Clear first so swaps never trip the unique index; changed pairs start un-purchased.
+      ...entries.map(
+        ([id]) => db`UPDATE users SET giftee_id = NULL, purchased = false WHERE id = ${id}`,
+      ),
+      ...entries.flatMap(([id, giftee]) =>
+        giftee === null ? [] : [db`UPDATE users SET giftee_id = ${giftee} WHERE id = ${id}`],
+      ),
+    ]);
+    return { ok: true } as const;
+  });
+  refresh();
+  return result;
+}
+
+// ---------- notifications ----------
+
+const noticeSchema = z.object({
+  title: z.string().trim().min(1, "Title is required").max(120),
+  body: z.string().trim().max(1000),
+});
+
+export async function postNoticeAction(title: string, body: string): Promise<ActionResult> {
+  await requireAdmin();
+  const parsed = noticeSchema.safeParse({ title, body });
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0].message };
+  await sql()`INSERT INTO notifications (title, body) VALUES (${parsed.data.title}, ${parsed.data.body})`;
+  refresh();
+  return { ok: true };
+}
+
+export async function deleteNoticeAction(id: number): Promise<ActionResult> {
+  await requireAdmin();
+  if (!Number.isInteger(id)) return { ok: false, error: "Bad id." };
+  await sql()`DELETE FROM notifications WHERE id = ${id}`;
+  refresh();
+  return { ok: true };
+}
+
+// ---------- event + banned items ----------
+
+const settingsSchema = z.object({
+  venue: z.string().trim().max(200),
+  eventAt: z
+    .string()
+    .refine((v) => v === "" || !Number.isNaN(Date.parse(v)), "Invalid date"),
+  bannedItems: z.string().max(5000),
+});
+
+export async function saveSettingsAction(input: {
+  venue: string;
+  eventAt: string;
+  bannedItems: string;
+}): Promise<ActionResult> {
+  await requireAdmin();
+  const parsed = settingsSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0].message };
+
+  const eventAt = parsed.data.eventAt ? new Date(parsed.data.eventAt).toISOString() : "";
+  const banned = parsed.data.bannedItems
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => s.slice(0, 100))
+    .slice(0, 50)
+    .join("\n");
+
+  const db = sql();
+  const entries: [string, string][] = [
+    ["venue", parsed.data.venue],
+    ["event_at", eventAt],
+    ["banned_items", banned],
+  ];
+  await db.transaction(
+    entries.map(
+      ([key, value]) =>
+        db`INSERT INTO settings (key, value) VALUES (${key}, ${value})
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+    ),
+  );
+  refresh();
+  return { ok: true };
+}

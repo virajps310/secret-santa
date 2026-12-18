@@ -1,69 +1,113 @@
-import Image from "next/image";
-import styles from "./page.module.css";
+import Link from "next/link";
+import { AppShell } from "@/components/AppShell";
+import { Countdown } from "@/components/Countdown";
+import { LocalDateTime } from "@/components/LocalDateTime";
+import { PurchasedToggle } from "@/components/PurchasedToggle";
+import { requireUser } from "@/lib/auth";
+import { getEventSettings, getGifteeFor, getWishlist, listNotices } from "@/lib/queries";
 
-export default function Home() {
+const HOME_NOTICE_COUNT = 3;
+
+export default async function HomePage() {
+  const user = await requireUser();
+  const [settings, notices, giftee] = await Promise.all([
+    getEventSettings(),
+    listNotices(HOME_NOTICE_COUNT),
+    user.is_admin ? Promise.resolve(null) : getGifteeFor(user),
+  ]);
+  const wishlist = giftee ? await getWishlist(giftee.id) : [];
+
   return (
-    <div className={styles.page}>
-      <main className={styles.main}>
-        <Image
-          className={styles.logo}
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className={styles.intro}>
-          <h1>
-            To get started, edit the{" "}
-            <code className={styles.code}>page.tsx</code> file.
-          </h1>
-          <p>
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
+    <AppShell>
+      <section className="card hero">
+        <p className="eyebrow">Hello, {user.name} 👋</p>
+        <h1 className="display" style={{ fontSize: "2rem", marginTop: 6 }}>
+          Gift reveal in
+        </h1>
+        <Countdown eventAt={settings.eventAt} />
+        <div className="row muted small">
+          <span>📍 {settings.venue || "Venue to be announced"}</span>
+          {settings.eventAt && (
+            <span>
+              🗓️ <LocalDateTime iso={settings.eventAt} />
+            </span>
+          )}
         </div>
-        <div className={styles.ctas}>
-          <a
-            className={styles.primary}
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className={styles.logo}
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className={styles.secondary}
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
+      </section>
+
+      {!user.is_admin && (
+        <section className="card">
+          <h2>🎅 Your Secret Santa pick</h2>
+          {giftee ? (
+            <div className="stack">
+              <div>
+                <p className="big-name">{giftee.name}</p>
+                <p className="muted small">Shhh, keep it a secret until the reveal.</p>
+              </div>
+              <div>
+                <p className="eyebrow" style={{ marginBottom: 8 }}>
+                  Their wishlist
+                </p>
+                {wishlist.length ? (
+                  <ul className="list">
+                    {wishlist.map((w, i) => (
+                      <li key={i}>{w}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="muted small">
+                    They haven&apos;t added a wishlist yet. Check back soon.
+                  </p>
+                )}
+              </div>
+              <PurchasedToggle key={`${giftee.id}-${user.purchased}`} initial={user.purchased} />
+            </div>
+          ) : (
+            <div className="stack">
+              <p className="muted">You haven&apos;t picked your person yet.</p>
+              <div>
+                <Link href="/wheel" className="btn primary">
+                  🎡 Spin the wheel
+                </Link>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      <div className="grid-2">
+        <section className="card">
+          <h2>📣 Latest news</h2>
+          {notices.length ? (
+            <div className="stack" style={{ gap: 10 }}>
+              {notices.map((n) => (
+                <article className="notice" key={n.id}>
+                  <h3>{n.title}</h3>
+                  {n.body && <p className="body">{n.body}</p>}
+                </article>
+              ))}
+              <Link href="/board" className="muted small">
+                View all →
+              </Link>
+            </div>
+          ) : (
+            <p className="muted small">No news yet.</p>
+          )}
+        </section>
+
+        <section className="card">
+          <h2>🚫 Banned gift items</h2>
+          {settings.bannedItems.length ? (
+            <ul className="list banned">
+              {settings.bannedItems.map((b, i) => (
+                <li key={i}>{b}</li>
+              ))}
+            </ul>
+          ) : (
+            <p className="muted small">No restrictions announced yet. The admin will update this.</p>
+          )}
+        </section>
+      </div>
+    </AppShell>
   );
 }
