@@ -5,6 +5,8 @@ import { z } from "zod";
 import { requireUser } from "@/lib/auth";
 import { sql } from "@/lib/db";
 import { pickGiftee } from "@/lib/draw";
+import { JPEG_DATA_URL_PREFIX, parseProof } from "@/lib/gift-proof";
+import { currentPins } from "@/lib/pins";
 import { assignmentsOf, getGifteeFor, listParticipants } from "@/lib/queries";
 import {
   MAX_WISHLIST_ITEMS,
@@ -35,11 +37,42 @@ export async function saveWishlistAction(items: string[]): Promise<ActionResult>
   return { ok: true };
 }
 
-export async function setPurchasedAction(purchased: boolean): Promise<ActionResult> {
+/**
+ * Marks the gift bought (optionally with a photo and where it was bought) or clears it.
+ * Un-marking also deletes the photo and location.
+ */
+export async function setPurchasedAction(
+  purchased: boolean,
+  proofInput?: unknown,
+): Promise<ActionResult> {
   const user = await requireUser();
   if (!user.giftee_id) return { ok: false, error: "Spin the wheel first." };
-  await sql()`UPDATE users SET purchased = ${purchased} WHERE id = ${user.id}`;
+  const db = sql();
+
+  if (!purchased) {
+    await db.transaction([
+      db`UPDATE users SET purchased = false WHERE id = ${user.id}`,
+      db`DELETE FROM gift_proofs WHERE user_id = ${user.id}`,
+    ]);
+  } else {
+    const parsed = parseProof(proofInput);
+    if (!parsed.ok) return parsed;
+    const { photo, location } = parsed.proof;
+    const photoB64 = photo ? photo.slice(JPEG_DATA_URL_PREFIX.length) : null;
+    await db.transaction([
+      db`UPDATE users SET purchased = true WHERE id = ${user.id}`,
+      photoB64 || location
+        ? db`INSERT INTO gift_proofs (user_id, photo_b64, lat, lng, accuracy_m, captured_at)
+             VALUES (${user.id}, ${photoB64}, ${location?.lat ?? null}, ${location?.lng ?? null},
+                     ${location?.accuracy ?? null}, now())
+             ON CONFLICT (user_id) DO UPDATE SET photo_b64 = EXCLUDED.photo_b64,
+               lat = EXCLUDED.lat, lng = EXCLUDED.lng, accuracy_m = EXCLUDED.accuracy_m,
+               captured_at = now()`
+        : db`DELETE FROM gift_proofs WHERE user_id = ${user.id}`,
+    ]);
+  }
   revalidatePath("/");
+  revalidatePath("/admin");
   return { ok: true };
 }
 
@@ -61,7 +94,7 @@ export async function spinAction(): Promise<ActionResult<{ name: string }>> {
     const ids = participants.map((p) => p.id);
     const current = assignmentsOf(participants);
     if (user.id in current) break; // got a pick meanwhile; read it below
-    const pick = pickGiftee(user.id, ids, current);
+    const pick = pickGiftee(user.id, ids, current, Math.random, currentPins(participants));
     if (!pick) {
       return {
         ok: false,

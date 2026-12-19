@@ -4,7 +4,13 @@ import { Countdown } from "@/components/Countdown";
 import { LocalDateTime } from "@/components/LocalDateTime";
 import { PurchasedToggle } from "@/components/PurchasedToggle";
 import { requireUser } from "@/lib/auth";
-import { getEventSettings, getGifteeFor, getWishlist, listNotices } from "@/lib/queries";
+import {
+  getEventSettings,
+  getGiftProof,
+  getGifteeFor,
+  getWishlist,
+  listNotices,
+} from "@/lib/queries";
 
 const HOME_NOTICE_COUNT = 3;
 
@@ -15,7 +21,10 @@ export default async function HomePage() {
     listNotices(HOME_NOTICE_COUNT),
     user.is_admin ? Promise.resolve(null) : getGifteeFor(user),
   ]);
-  const wishlist = giftee ? await getWishlist(giftee.id) : [];
+  const [wishlist, proof] = await Promise.all([
+    giftee ? getWishlist(giftee.id) : Promise.resolve([]),
+    giftee && user.purchased ? getGiftProof(user.id) : Promise.resolve(null),
+  ]);
 
   return (
     <AppShell>
@@ -60,7 +69,12 @@ export default async function HomePage() {
                   </p>
                 )}
               </div>
-              <PurchasedToggle key={`${giftee.id}-${user.purchased}`} initial={user.purchased} />
+              <PurchasedToggle
+                key={`${giftee.id}-${user.purchased}-${proof?.capturedAt ?? ""}`}
+                userId={user.id}
+                initial={user.purchased}
+                proof={proof && { hasPhoto: proof.hasPhoto, capturedAt: proof.capturedAt }}
+              />
             </div>
           ) : (
             <div className="stack">

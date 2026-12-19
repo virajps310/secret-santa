@@ -6,18 +6,51 @@
 export type Assignments = Readonly<Record<string, string>>;
 export type Rng = () => number;
 
+/** Fixed pairs: spinner id -> the giftee they must draw. */
+export type Pins = Readonly<Record<string, string>>;
+
+/** Keeps only pins that can still hold: known people, not self, not yet spun, giftee still free. */
+function activePins(
+  participantIds: readonly string[],
+  assignments: Assignments,
+  pins: Pins,
+): Pins {
+  const taken = new Set(Object.values(assignments));
+  const claimed = new Set<string>();
+  const active: Record<string, string> = {};
+  for (const [spinner, target] of Object.entries(pins)) {
+    const valid =
+      spinner !== target &&
+      participantIds.includes(spinner) &&
+      participantIds.includes(target) &&
+      !(spinner in assignments) &&
+      !taken.has(target) &&
+      !claimed.has(target);
+    if (!valid) continue;
+    claimed.add(target);
+    active[spinner] = target;
+  }
+  return active;
+}
+
 export function feasibleCandidates(
   spinnerId: string,
   participantIds: readonly string[],
   assignments: Assignments,
+  pins: Pins = {},
 ): string[] {
   if (spinnerId in assignments) return [];
   if (!participantIds.includes(spinnerId)) return [];
 
-  const taken = new Set(Object.values(assignments));
+  const active = activePins(participantIds, assignments, pins);
+  if (spinnerId in active) return [active[spinnerId]];
+
+  // Pinned pairs count as already drawn, so nobody else can take a reserved giftee.
+  const effective: Assignments = { ...active, ...assignments };
+  const taken = new Set(Object.values(effective));
   const receivers = participantIds.filter((id) => !taken.has(id));
   const restSpinners = participantIds.filter(
-    (id) => !(id in assignments) && id !== spinnerId,
+    (id) => !(id in effective) && id !== spinnerId,
   );
 
   return receivers.filter((candidate) => {
@@ -38,8 +71,9 @@ export function pickGiftee(
   participantIds: readonly string[],
   assignments: Assignments,
   rng: Rng = Math.random,
+  pins: Pins = {},
 ): string | null {
-  const candidates = feasibleCandidates(spinnerId, participantIds, assignments);
+  const candidates = feasibleCandidates(spinnerId, participantIds, assignments, pins);
   if (candidates.length === 0) return null;
   return candidates[Math.floor(rng() * candidates.length)];
 }
@@ -58,6 +92,7 @@ export function planDraw(
   participantIds: readonly string[],
   existing: Assignments,
   rng: Rng = Math.random,
+  pins: Pins = {},
 ): Record<string, string> | null {
   const result: Record<string, string> = { ...existing };
   const pending = shuffle(
@@ -65,7 +100,7 @@ export function planDraw(
     rng,
   );
   for (const spinner of pending) {
-    const pick = pickGiftee(spinner, participantIds, result, rng);
+    const pick = pickGiftee(spinner, participantIds, result, rng, pins);
     if (pick === null) return null;
     result[spinner] = pick;
   }

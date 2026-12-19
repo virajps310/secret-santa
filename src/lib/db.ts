@@ -57,6 +57,14 @@ async function init(): Promise<void> {
       body text NOT NULL DEFAULT '',
       created_at timestamptz NOT NULL DEFAULT now()
     )`,
+    q`CREATE TABLE IF NOT EXISTS gift_proofs (
+      user_id uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      photo_b64 text,
+      lat double precision,
+      lng double precision,
+      accuracy_m double precision,
+      captured_at timestamptz NOT NULL DEFAULT now()
+    )`,
     q`CREATE TABLE IF NOT EXISTS settings (
       key text PRIMARY KEY,
       value text NOT NULL

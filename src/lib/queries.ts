@@ -61,6 +61,45 @@ export async function getEventSettings(): Promise<EventSettings> {
   };
 }
 
+export interface GiftProofSummary {
+  hasPhoto: boolean;
+  lat: number | null;
+  lng: number | null;
+  accuracyM: number | null;
+  capturedAt: string;
+}
+
+function toSummary(r: Record<string, unknown>): GiftProofSummary {
+  return {
+    hasPhoto: Boolean(r.has_photo),
+    lat: r.lat === null ? null : Number(r.lat),
+    lng: r.lng === null ? null : Number(r.lng),
+    accuracyM: r.accuracy_m === null ? null : Number(r.accuracy_m),
+    capturedAt: new Date(r.captured_at as string | Date).toISOString(),
+  };
+}
+
+export async function getGiftProof(userId: string): Promise<GiftProofSummary | null> {
+  const db = await q();
+  const rows = await db`SELECT user_id, photo_b64 IS NOT NULL AS has_photo, lat, lng, accuracy_m, captured_at
+                        FROM gift_proofs WHERE user_id = ${userId}`;
+  return rows[0] ? toSummary(rows[0]) : null;
+}
+
+export async function listGiftProofs(): Promise<Record<string, GiftProofSummary>> {
+  const db = await q();
+  const rows = await db`SELECT user_id, photo_b64 IS NOT NULL AS has_photo, lat, lng, accuracy_m, captured_at
+                        FROM gift_proofs`;
+  return Object.fromEntries(rows.map((r) => [r.user_id as string, toSummary(r)]));
+}
+
+/** Base64 JPEG body (no data: prefix), or null. */
+export async function getGiftPhotoBase64(userId: string): Promise<string | null> {
+  const db = await q();
+  const rows = await db`SELECT photo_b64 FROM gift_proofs WHERE user_id = ${userId}`;
+  return (rows[0]?.photo_b64 as string | null | undefined) ?? null;
+}
+
 export async function getGifteeFor(user: User): Promise<{ id: string; name: string } | null> {
   if (!user.giftee_id) return null;
   const db = await q();

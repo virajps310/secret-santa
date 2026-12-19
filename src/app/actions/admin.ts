@@ -4,8 +4,9 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { hashPassword, requireAdmin, requireSuperAdmin } from "@/lib/auth";
 import { sql } from "@/lib/db";
-import { pickGiftee, planDraw, planManualAssign } from "@/lib/draw";
+import { pickGiftee, planDraw, planManualAssign, type Pins } from "@/lib/draw";
 import { generatePassword, uniqueUsername } from "@/lib/passwords";
+import { currentPins } from "@/lib/pins";
 import { assignmentsOf, listParticipants, type Participant } from "@/lib/queries";
 import type { ActionResult } from "@/lib/types";
 
@@ -125,11 +126,16 @@ function validScope(s: DrawScope): boolean {
   return s.scope === "all" || idSchema.safeParse(s.userId).success;
 }
 
+/** True when this person's current pick is part of a fixed pair. */
+function isPinned(pins: Pins, p: Participant): boolean {
+  return p.id in pins || (p.giftee_id !== null && Object.values(pins).includes(p.giftee_id));
+}
+
 /** Everyone without a pick gets one. */
 async function fillAll(participants: Participant[]): Promise<ActionResult> {
   const ids = participants.map((p) => p.id);
   const current = assignmentsOf(participants);
-  const plan = planDraw(ids, current);
+  const plan = planDraw(ids, current, Math.random, currentPins(participants));
   if (!plan) {
     return { ok: false, error: "No valid draw possible with the current picks. Use Redraw all." };
   }
@@ -156,10 +162,13 @@ async function assignOne(userId: string, participants: Participant[]): Promise<A
   if (me.giftee_id) return { ok: true }; // spun in the meantime, nothing to do
 
   const db = sql();
+  const pins = currentPins(participants);
   const pick = pickGiftee(
     userId,
     participants.map((p) => p.id),
     assignmentsOf(participants),
+    Math.random,
+    pins,
   );
   if (pick) {
     await db`UPDATE users SET giftee_id = ${pick} WHERE id = ${userId} AND giftee_id IS NULL`;
@@ -167,7 +176,13 @@ async function assignOne(userId: string, participants: Participant[]): Promise<A
   }
 
   const donor = pickRandom(
-    participants.filter((p) => p.id !== userId && p.giftee_id && p.giftee_id !== userId),
+    participants.filter(
+      (p) =>
+        p.id !== userId &&
+        p.giftee_id &&
+        p.giftee_id !== userId &&
+        !isPinned(pins, p), // never break a fixed pair
+    ),
   );
   if (!donor) return { ok: false, error: "Need at least two participants to draw." };
   await db.transaction([
@@ -183,6 +198,8 @@ async function swapOne(userId: string, participants: Participant[]): Promise<Act
   const me = participants.find((p) => p.id === userId);
   if (!me) return { ok: false, error: "User not found." };
   if (!me.giftee_id) return assignOne(userId, participants);
+  const pins = currentPins(participants);
+  if (isPinned(pins, me)) return { ok: false, error: "This pair is fixed and cannot be redrawn." };
 
   const other = pickRandom(
     participants.filter(
@@ -190,7 +207,8 @@ async function swapOne(userId: string, participants: Participant[]): Promise<Act
         p.id !== userId &&
         p.giftee_id &&
         p.giftee_id !== userId && // I must not end up with myself
-        me.giftee_id !== p.id, // they must not end up with themself
+        me.giftee_id !== p.id && // they must not end up with themself
+        !isPinned(pins, p), // never break a fixed pair
     ),
   );
   if (!other) return { ok: false, error: "No one to swap with. Use Redraw all." };
@@ -209,6 +227,8 @@ async function redrawEveryone(participants: Participant[]): Promise<ActionResult
   const plan = planDraw(
     participants.map((p) => p.id),
     {},
+    Math.random,
+    currentPins(participants),
   );
   if (!plan) return { ok: false, error: "Need at least two participants to draw." };
   const db = sql();

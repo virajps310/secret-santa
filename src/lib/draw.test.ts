@@ -89,3 +89,55 @@ describe("planDraw", () => {
     }
   });
 });
+
+describe("pinned pairs", () => {
+  const pins = { u1: "u2" };
+
+  it("gives a pinned spinner only their pinned giftee", () => {
+    expect(feasibleCandidates("u1", ids(5), {}, pins)).toEqual(["u2"]);
+  });
+
+  it("keeps the pinned giftee away from everyone else", () => {
+    for (const spinner of ["u0", "u3", "u4"]) {
+      expect(feasibleCandidates(spinner, ids(5), {}, pins)).not.toContain("u2");
+    }
+  });
+
+  it("ignores a pin whose giftee someone else already holds", () => {
+    const c = feasibleCandidates("u1", ids(5), { u0: "u2" }, pins);
+    expect(c).not.toContain("u2");
+    expect(c.length).toBeGreaterThan(0);
+  });
+
+  it("ignores a self pin", () => {
+    expect(feasibleCandidates("u1", ids(3), {}, { u1: "u1" })).not.toContain("u1");
+  });
+
+  it("planDraw always honours the pin and stays a valid derangement", () => {
+    for (let run = 0; run < 300; run++) {
+      const plan = planDraw(ids(10), {}, Math.random, pins)!;
+      expect(plan).not.toBeNull();
+      expect(plan.u1).toBe("u2");
+      expect(new Set(Object.values(plan)).size).toBe(10);
+      for (const [a, b] of Object.entries(plan)) expect(a).not.toBe(b);
+    }
+  });
+
+  it("one-by-one spinning in any order honours the pin", () => {
+    for (let run = 0; run < 300; run++) {
+      const participants = ids(10);
+      const assignments: Record<string, string> = {};
+      for (const spinner of [...participants].sort(() => Math.random() - 0.5)) {
+        const pick = pickGiftee(spinner, participants, assignments, Math.random, pins);
+        expect(pick).not.toBeNull();
+        assignments[spinner] = pick!;
+      }
+      expect(assignments.u1).toBe("u2");
+      expect(new Set(Object.values(assignments)).size).toBe(10);
+    }
+  });
+
+  it("works with the minimum of two people when the pin matches", () => {
+    expect(planDraw(["u0", "u1"], {}, Math.random, { u0: "u1" })).toEqual({ u0: "u1", u1: "u0" });
+  });
+});

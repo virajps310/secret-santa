@@ -3,10 +3,12 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { spinAction } from "@/app/actions/user";
+import { useJingleBells } from "@/components/JingleBells";
 import { safeAction } from "@/lib/safeAction";
+import { extraTurnsFor, spinDurationMs } from "@/lib/spin";
 
-const SPIN_MS = 5300;
-const EXTRA_TURNS = 6;
+const REDUCED_MOTION_MS = 100;
+const MIN_DISPLAY_MS = 15_000;
 const COLORS = ["#ee2737", "#1fa463", "#f6c453", "#1c2a4d"];
 const TEXT_ON = ["#fff", "#fff", "#2b1d00", "#fff"];
 const MAX_LABEL = 14;
@@ -58,6 +60,8 @@ export function Wheel({ names, alreadyPicked }: WheelProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [rotation, setRotation] = useState(0);
+  const [durationMs, setDurationMs] = useState(MIN_DISPLAY_MS);
+  const jingle = useJingleBells();
   const [winner, setWinner] = useState<string | null>(alreadyPicked);
   const [spinning, setSpinning] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -67,11 +71,13 @@ export function Wheel({ names, alreadyPicked }: WheelProps) {
     if (canvasRef.current) drawWheel(canvasRef.current, names);
   }, [names]);
 
+  const { stop: stopMusic } = jingle;
   useEffect(
     () => () => {
       if (timer.current) clearTimeout(timer.current);
+      stopMusic();
     },
-    [],
+    [stopMusic],
   );
 
   const locked = winner !== null || spinning || names.length < 1;
@@ -80,9 +86,13 @@ export function Wheel({ names, alreadyPicked }: WheelProps) {
     if (locked) return;
     setError(null);
     setSpinning(true);
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    // Start the music inside the click so the browser allows sound.
+    if (!reduced) jingle.play();
     startTransition(async () => {
       const res = await safeAction(spinAction);
       if (!res.ok || !res.data) {
+        jingle.stop();
         setSpinning(false);
         setError(res.ok ? "Something went wrong." : res.error);
         return;
@@ -91,6 +101,7 @@ export function Wheel({ names, alreadyPicked }: WheelProps) {
       const index = names.indexOf(picked);
       if (index === -1) {
         // Page was loaded before this person joined: skip the animation rather than land on the wrong name.
+        jingle.stop();
         setSpinning(false);
         setWinner(picked);
         return;
@@ -100,28 +111,28 @@ export function Wheel({ names, alreadyPicked }: WheelProps) {
       const targetMod = (((360 - (index + 0.5) * seg + jitter) % 360) + 360) % 360;
       const currentMod = ((rotation % 360) + 360) % 360;
       const delta = (targetMod - currentMod + 360) % 360;
-      setRotation(rotation + 360 * EXTRA_TURNS + delta);
+      const ms = reduced ? REDUCED_MOTION_MS : spinDurationMs();
+      setDurationMs(ms);
+      setRotation(rotation + 360 * extraTurnsFor(ms) + delta);
 
-      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      timer.current = setTimeout(
-        () => {
-          setSpinning(false);
-          setWinner(picked);
-        },
-        reduced ? 100 : SPIN_MS,
-      );
+      timer.current = setTimeout(() => {
+        jingle.stop();
+        setSpinning(false);
+        setWinner(picked);
+      }, ms);
     });
   }
 
   return (
     <div className="stack">
+      {jingle.frame}
       <div className="wheel-stage">
         <div className="wheel-glow" aria-hidden="true" />
         <div className="wheel-pointer" aria-hidden="true" />
         <canvas
           ref={canvasRef}
           className="wheel-canvas"
-          style={{ transform: `rotate(${rotation}deg)` }}
+          style={{ transform: `rotate(${rotation}deg)`, transitionDuration: `${durationMs}ms` }}
           aria-label="Spinning wheel of colleagues"
         />
         <button
@@ -134,6 +145,12 @@ export function Wheel({ names, alreadyPicked }: WheelProps) {
           {winner ? "DONE" : spinning ? "..." : "SPIN"}
         </button>
       </div>
+
+      {spinning && jingle.unavailable && (
+        <p className="muted small" style={{ textAlign: "center" }}>
+          🔇 Music is unavailable right now.
+        </p>
+      )}
 
       {error && (
         <p className="error" role="alert" style={{ textAlign: "center" }}>

@@ -6,9 +6,12 @@ import { AdminNotices } from "@/components/admin/AdminNotices";
 import { AdminSettings } from "@/components/admin/AdminSettings";
 import { AdminUsers, type UserRow } from "@/components/admin/AdminUsers";
 import { requireAdmin, requireSuperAdmin } from "@/lib/auth";
+import { mapsUrl } from "@/lib/gift-proof";
+import type { GiftProofSummary } from "@/lib/queries";
 import {
   getAllWishlists,
   getEventSettings,
+  listGiftProofs,
   listNotices,
   listParticipants,
 } from "@/lib/queries";
@@ -70,7 +73,7 @@ export default async function AdminPage({
 
 async function PairingsTab() {
   await requireSuperAdmin(); // defence in depth: never render pairings for a plain admin
-  const participants = await listParticipants();
+  const [participants, proofs] = await Promise.all([listParticipants(), listGiftProofs()]);
   const holderOf = new Map(
     participants.filter((p) => p.giftee_id).map((p) => [p.giftee_id as string, p]),
   );
@@ -134,9 +137,12 @@ async function PairingsTab() {
                   </td>
                   <td>
                     {p.giftee_id ? (
-                      <span className={`badge ${p.purchased ? "ok" : "warn"}`}>
-                        {p.purchased ? "✅ Bought" : "⏳ Pending"}
-                      </span>
+                      <div className="stack" style={{ gap: 4 }}>
+                        <span className={`badge ${p.purchased ? "ok" : "warn"}`}>
+                          {p.purchased ? "✅ Bought" : "⏳ Pending"}
+                        </span>
+                        {p.purchased && <ProofLinks userId={p.id} proof={proofs[p.id]} />}
+                      </div>
                     ) : (
                       <span className="muted">-</span>
                     )}
@@ -158,6 +164,29 @@ async function PairingsTab() {
         </div>
       </section>
     </div>
+  );
+}
+
+function ProofLinks({ userId, proof }: { userId: string; proof?: GiftProofSummary }) {
+  if (!proof) return null;
+  return (
+    <span className="small row" style={{ gap: 10 }}>
+      {proof.hasPhoto && (
+        <a href={`/api/gift-proof/${userId}`} target="_blank" rel="noopener noreferrer">
+          📷 Photo
+        </a>
+      )}
+      {proof.lat !== null && proof.lng !== null && (
+        <a
+          href={mapsUrl(proof.lat, proof.lng)}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={proof.accuracyM !== null ? `Accurate to about ${Math.round(proof.accuracyM)} m` : undefined}
+        >
+          📍 Map
+        </a>
+      )}
+    </span>
   );
 }
 
