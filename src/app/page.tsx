@@ -60,7 +60,18 @@ export default async function HomePage() {
                 {wishlist.length ? (
                   <ul className="list">
                     {wishlist.map((w, i) => (
-                      <li key={i}>{w}</li>
+                      <li key={i}>
+                        <span>{w}</span>
+                        <a
+                          className="amazon-link"
+                          href={`/go/amazon?q=${encodeURIComponent(w)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          aria-label={`Search "${w}" on Amazon`}
+                        >
+                          🔎 Search on Amazon
+                        </a>
+                      </li>
                     ))}
                   </ul>
                 ) : (
