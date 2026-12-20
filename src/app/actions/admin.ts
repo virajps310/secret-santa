@@ -74,8 +74,8 @@ export async function createUsersAction(
     await db.transaction(
       created.map(
         (u, i) =>
-          db`INSERT INTO users (username, name, password_hash, must_change)
-             VALUES (${u.username}, ${u.name}, ${hashes[i]}, true)`,
+          db`INSERT INTO users (username, name, password_hash, must_change, initial_password)
+             VALUES (${u.username}, ${u.name}, ${hashes[i]}, true, ${u.password})`,
       ),
     );
   } catch (err) {
@@ -98,11 +98,72 @@ export async function resetPasswordAction(
   const password = generatePassword();
   const hash = await hashPassword(password);
   const rows = await sql()`UPDATE users
-    SET password_hash = ${hash}, must_change = true, token_version = token_version + 1,
-        failed_attempts = 0, locked_until = NULL
+    SET password_hash = ${hash}, must_change = true, initial_password = ${password},
+        token_version = token_version + 1, failed_attempts = 0, locked_until = NULL
     WHERE id = ${userId} AND NOT is_admin RETURNING id`;
   if (rows.length === 0) return { ok: false, error: "User not found." };
   return { ok: true, data: { password } };
+}
+
+/**
+ * New one-time passwords for every participant who has not signed in and changed theirs yet.
+ * People who already set their own password are left alone.
+ */
+export async function resetPendingPasswordsAction(): Promise<
+  ActionResult<{ created: CreatedUser[] }>
+> {
+  await requireAdmin();
+  const db = sql();
+  const rows = (await db`SELECT id, name, username FROM users
+                         WHERE NOT is_admin AND must_change ORDER BY lower(name)`) as {
+    id: string;
+    name: string;
+    username: string;
+  }[];
+  if (rows.length === 0) {
+    return { ok: false, error: "Everyone has already signed in and set their own password." };
+  }
+  const created = rows.map((r) => ({ name: r.name, username: r.username, password: generatePassword() }));
+  const hashes = await Promise.all(created.map((u) => hashPassword(u.password)));
+  await db.transaction(
+    rows.map(
+      (r, i) =>
+        db`UPDATE users
+           SET password_hash = ${hashes[i]}, must_change = true, initial_password = ${created[i].password},
+               token_version = token_version + 1,
+               failed_attempts = 0, locked_until = NULL
+           WHERE id = ${r.id} AND NOT is_admin AND must_change`,
+    ),
+  );
+  return { ok: true, data: { created } };
+}
+
+/**
+ * Logins for everyone who has not set their own password yet, for the admin's CSV.
+ * `missing` lists people whose one-time password was made before passwords were kept.
+ */
+export async function pendingCredentialsAction(): Promise<
+  ActionResult<{ credentials: CreatedUser[]; missing: string[] }>
+> {
+  await requireAdmin();
+  const rows = (await sql()`SELECT name, username, initial_password FROM users
+                            WHERE NOT is_admin AND must_change ORDER BY lower(name)`) as {
+    name: string;
+    username: string;
+    initial_password: string | null;
+  }[];
+  if (rows.length === 0) {
+    return { ok: false, error: "Everyone has already signed in and set their own password." };
+  }
+  return {
+    ok: true,
+    data: {
+      credentials: rows
+        .filter((r) => r.initial_password)
+        .map((r) => ({ name: r.name, username: r.username, password: r.initial_password! })),
+      missing: rows.filter((r) => !r.initial_password).map((r) => r.name),
+    },
+  };
 }
 
 export async function deleteUserAction(userId: string): Promise<ActionResult> {

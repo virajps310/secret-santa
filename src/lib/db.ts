@@ -45,6 +45,8 @@ async function init(): Promise<void> {
       CHECK (giftee_id IS NULL OR giftee_id <> id)
     )`,
     q`ALTER TABLE users ADD COLUMN IF NOT EXISTS is_superadmin boolean NOT NULL DEFAULT false`,
+    // One-time password kept only until the person sets their own, so the admin can re-download logins.
+    q`ALTER TABLE users ADD COLUMN IF NOT EXISTS initial_password text`,
     q`CREATE TABLE IF NOT EXISTS wishlist_items (
       id serial PRIMARY KEY,
       user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,

@@ -62,7 +62,7 @@ export async function changePasswordAction(
 
   const hash = await hashPassword(parsed.data.next);
   const rows = await sql()`UPDATE users
-    SET password_hash = ${hash}, must_change = false, token_version = token_version + 1
+    SET password_hash = ${hash}, must_change = false, initial_password = NULL, token_version = token_version + 1
     WHERE id = ${user.id} RETURNING id, token_version`;
   // Old sessions die with the version bump; keep this device signed in.
   await startSession({ id: user.id, token_version: rows[0].token_version as number });

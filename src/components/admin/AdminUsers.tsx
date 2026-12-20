@@ -4,7 +4,9 @@ import { useState, useTransition } from "react";
 import {
   createUsersAction,
   deleteUserAction,
+  pendingCredentialsAction,
   resetPasswordAction,
+  resetPendingPasswordsAction,
   type CreatedUser,
 } from "@/app/actions/admin";
 import { safeAction } from "@/lib/safeAction";
@@ -62,6 +64,36 @@ export function AdminUsers({ users }: { users: UserRow[] }) {
     });
   }
 
+  function resetPending() {
+    if (
+      !confirm(
+        "Generate new one-time passwords for everyone who hasn't signed in yet? Any passwords you already shared with them will stop working.",
+      )
+    )
+      return;
+    setError(null);
+    startTransition(async () => {
+      const res = await safeAction(resetPendingPasswordsAction);
+      if (!res.ok) return setError(res.error);
+      setCreated(res.data?.created ?? []);
+    });
+  }
+
+  function downloadPending() {
+    setError(null);
+    startTransition(async () => {
+      const res = await safeAction(pendingCredentialsAction);
+      if (!res.ok) return setError(res.error);
+      const { credentials, missing } = res.data!;
+      if (credentials.length > 0) downloadCsv(credentials);
+      if (missing.length > 0) {
+        setError(
+          `No saved password for: ${missing.join(", ")}. Press "New passwords for everyone not signed in" once, then download again.`,
+        );
+      }
+    });
+  }
+
   function remove(user: UserRow) {
     if (!confirm(`Delete ${user.name}? Anyone who drew them will need to spin again.`)) return;
     startTransition(async () => {
@@ -98,10 +130,10 @@ export function AdminUsers({ users }: { users: UserRow[] }) {
 
       {created.length > 0 && (
         <section className="card" style={{ borderColor: "rgba(246,196,83,0.5)" }}>
-          <h2>🔑 Credentials (shown once)</h2>
+          <h2>🔑 Credentials</h2>
           <p className="muted small" style={{ marginBottom: 10 }}>
-            Passwords are stored hashed and cannot be shown again. Download or copy now, then
-            share with each person privately. They must change it on first login.
+            Share each login privately. Until a person signs in and sets their own password, you can
+            get these again with &ldquo;Download logins CSV&rdquo;.
           </p>
           <div className="table-wrap">
             <table>
@@ -145,7 +177,24 @@ export function AdminUsers({ users }: { users: UserRow[] }) {
       )}
 
       <section className="card">
-        <h2>👥 Participants ({users.length})</h2>
+        <div className="row spread" style={{ marginBottom: 10 }}>
+          <h2>👥 Participants ({users.length})</h2>
+          {users.length > 0 && (
+            <div className="row">
+              <button className="btn sm" disabled={pending} onClick={downloadPending}>
+                ⬇ Download logins CSV
+              </button>
+              <button className="btn sm" disabled={pending} onClick={resetPending}>
+                🔑 New passwords for everyone not signed in
+              </button>
+            </div>
+          )}
+        </div>
+        {error && (
+          <p className="error" role="alert" style={{ marginBottom: 10 }}>
+            {error}
+          </p>
+        )}
         {users.length === 0 ? (
           <p className="muted small">No participants yet.</p>
         ) : (
