@@ -7,7 +7,13 @@ export interface Participant {
   name: string;
   username: string;
   giftee_id: string | null;
+  revealed_giftee_id: string | null;
   purchased: boolean;
+}
+
+/** True once the person has spun and seen the giftee they currently hold. */
+export function hasRevealed(p: { giftee_id: string | null; revealed_giftee_id: string | null }): boolean {
+  return p.giftee_id !== null && p.revealed_giftee_id === p.giftee_id;
 }
 
 async function q() {
@@ -17,7 +23,7 @@ async function q() {
 
 export async function listParticipants(): Promise<Participant[]> {
   const db = await q();
-  return (await db`SELECT id, name, username, giftee_id, purchased
+  return (await db`SELECT id, name, username, giftee_id, revealed_giftee_id, purchased
                    FROM users WHERE NOT is_admin ORDER BY lower(name)`) as Participant[];
 }
 
@@ -101,7 +107,8 @@ export async function getGiftPhotoBase64(userId: string): Promise<string | null>
 }
 
 export async function getGifteeFor(user: User): Promise<{ id: string; name: string } | null> {
-  if (!user.giftee_id) return null;
+  // A preset pairing stays secret, even from its Santa, until they spin.
+  if (!hasRevealed(user)) return null;
   const db = await q();
   const rows = await db`SELECT id, name FROM users WHERE id = ${user.giftee_id}`;
   return (rows[0] as { id: string; name: string } | undefined) ?? null;

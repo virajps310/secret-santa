@@ -8,6 +8,8 @@ export interface User {
   /** Can see pairings and decide who gets whom. Always also is_admin. */
   is_superadmin: boolean;
   giftee_id: string | null;
+  /** Equals giftee_id once the person has spun and seen their pick. */
+  revealed_giftee_id: string | null;
   purchased: boolean;
   token_version: number;
   failed_attempts: number;

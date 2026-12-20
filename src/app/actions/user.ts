@@ -7,7 +7,7 @@ import { sql } from "@/lib/db";
 import { pickGiftee } from "@/lib/draw";
 import { JPEG_DATA_URL_PREFIX, parseProof } from "@/lib/gift-proof";
 import { currentPins } from "@/lib/pins";
-import { assignmentsOf, getGifteeFor, listParticipants } from "@/lib/queries";
+import { assignmentsOf, getGifteeFor, hasRevealed, listParticipants } from "@/lib/queries";
 import {
   MAX_WISHLIST_ITEMS,
   MAX_WISHLIST_TEXT,
@@ -46,7 +46,7 @@ export async function setPurchasedAction(
   proofInput?: unknown,
 ): Promise<ActionResult> {
   const user = await requireUser();
-  if (!user.giftee_id) return { ok: false, error: "Spin the wheel first." };
+  if (!hasRevealed(user)) return { ok: false, error: "Spin the wheel first." };
   const db = sql();
 
   if (!purchased) {
@@ -88,6 +88,9 @@ export async function spinAction(): Promise<ActionResult<{ name: string }>> {
   const existing = await getGifteeFor(user);
   if (existing) return { ok: true, data: { name: existing.name } };
 
+  // Pairing already set by the superadmin: the spin just reveals it.
+  if (user.giftee_id) return revealPick(user.id);
+
   const db = sql();
   for (let attempt = 0; attempt < MAX_SPIN_RETRIES; attempt++) {
     const participants = await listParticipants();
@@ -107,7 +110,7 @@ export async function spinAction(): Promise<ActionResult<{ name: string }>> {
       // (Two statements, so the second gets a fresh snapshot once the lock is held.)
       const [, rows] = await db.transaction([
         db`SELECT pg_advisory_xact_lock(7311)`,
-        db`UPDATE users SET giftee_id = ${pick}
+        db`UPDATE users SET giftee_id = ${pick}, revealed_giftee_id = ${pick}
            WHERE id = ${user.id} AND giftee_id IS NULL
              AND (SELECT count(*) FROM users WHERE giftee_id IS NOT NULL) = ${Object.keys(current).length}
            RETURNING giftee_id`,
@@ -123,7 +126,16 @@ export async function spinAction(): Promise<ActionResult<{ name: string }>> {
     }
   }
 
-  const rows = await sql()`SELECT u.name FROM users me JOIN users u ON u.id = me.giftee_id WHERE me.id = ${user.id}`;
-  if (rows[0]) return { ok: true, data: { name: rows[0].name as string } };
-  return { ok: false, error: "Draw is busy. Please try again." };
+  const revealed = await revealPick(user.id);
+  return revealed.ok ? revealed : { ok: false, error: "Draw is busy. Please try again." };
+}
+
+/** Marks the person's current giftee as seen and returns the name. */
+async function revealPick(userId: string): Promise<ActionResult<{ name: string }>> {
+  const rows = await sql()`UPDATE users me SET revealed_giftee_id = me.giftee_id
+    FROM users u WHERE u.id = me.giftee_id AND me.id = ${userId}
+    RETURNING u.name`;
+  if (!rows[0]) return { ok: false, error: "No pick yet. Please try again." };
+  revalidatePath("/");
+  return { ok: true, data: { name: rows[0].name as string } };
 }

@@ -11,6 +11,7 @@ import type { GiftProofSummary } from "@/lib/queries";
 import {
   getAllWishlists,
   getEventSettings,
+  hasRevealed,
   listGiftProofs,
   listNotices,
   listParticipants,
@@ -77,7 +78,7 @@ async function PairingsTab() {
   const holderOf = new Map(
     participants.filter((p) => p.giftee_id).map((p) => [p.giftee_id as string, p]),
   );
-  const drawn = participants.filter((p) => p.giftee_id).length;
+  const drawn = participants.filter((p) => hasRevealed(p)).length;
   const bought = participants.filter((p) => p.giftee_id && p.purchased).length;
 
   return (
@@ -136,7 +137,9 @@ async function PairingsTab() {
                     />
                   </td>
                   <td>
-                    {p.giftee_id ? (
+                    {p.giftee_id && !hasRevealed(p) ? (
+                      <span className="badge">🎡 Not spun yet</span>
+                    ) : p.giftee_id ? (
                       <div className="stack" style={{ gap: 4 }}>
                         <span className={`badge ${p.purchased ? "ok" : "warn"}`}>
                           {p.purchased ? "✅ Bought" : "⏳ Pending"}
@@ -197,7 +200,7 @@ async function UsersTab() {
     name: p.name,
     username: p.username,
     // Progress only: no recipient information leaves this function.
-    gift: !p.giftee_id ? "not-spun" : p.purchased ? "bought" : "pending",
+    gift: !hasRevealed(p) ? "not-spun" : p.purchased ? "bought" : "pending",
   }));
   return <AdminUsers users={rows} />;
 }
