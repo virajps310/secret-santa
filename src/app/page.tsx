@@ -11,6 +11,7 @@ import {
   getWishlist,
   listNotices,
 } from "@/lib/queries";
+import { resolveWishlistLink } from "@/lib/wishlist-link";
 
 const HOME_NOTICE_COUNT = 3;
 
@@ -59,20 +60,24 @@ export default async function HomePage() {
                 </p>
                 {wishlist.length ? (
                   <ul className="list">
-                    {wishlist.map((w, i) => (
-                      <li key={i}>
-                        <span>{w}</span>
-                        <a
-                          className="amazon-link"
-                          href={`/go/amazon?q=${encodeURIComponent(w)}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          aria-label={`Search "${w}" on Amazon`}
-                        >
-                          🔎 Search on Amazon
-                        </a>
-                      </li>
-                    ))}
+                    {wishlist.map((w, i) => {
+                      const link = resolveWishlistLink(w);
+                      const isDirect = link.kind === "link";
+                      return (
+                        <li key={i}>
+                          <span>{w}</span>
+                          <a
+                            className="amazon-link"
+                            href={link.href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label={isDirect ? `Open link for "${w}"` : `Search "${w}" on Amazon`}
+                          >
+                            {isDirect ? "🔗 Open link" : "🔎 Search on Amazon"}
+                          </a>
+                        </li>
+                      );
+                    })}
                   </ul>
                 ) : (
                   <p className="muted small">
