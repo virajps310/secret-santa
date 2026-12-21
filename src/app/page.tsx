@@ -9,6 +9,7 @@ import {
   getGiftProof,
   getGifteeFor,
   getWishlist,
+  isGiftPurchasedFor,
   listNotices,
 } from "@/lib/queries";
 import { resolveWishlistLink } from "@/lib/wishlist-link";
@@ -22,9 +23,10 @@ export default async function HomePage() {
     listNotices(HOME_NOTICE_COUNT),
     user.is_admin ? Promise.resolve(null) : getGifteeFor(user),
   ]);
-  const [wishlist, proof] = await Promise.all([
+  const [wishlist, proof, isMyGiftBought] = await Promise.all([
     giftee ? getWishlist(giftee.id) : Promise.resolve([]),
     giftee && user.purchased ? getGiftProof(user.id) : Promise.resolve(null),
+    user.is_admin ? Promise.resolve(false) : isGiftPurchasedFor(user.id),
   ]);
 
   return (
@@ -44,6 +46,18 @@ export default async function HomePage() {
           )}
         </div>
       </section>
+
+      {isMyGiftBought && (
+        <section className="card gift-ready" aria-live="polite">
+          <p className="gift-ready-icon" aria-hidden="true">
+            🎁
+          </p>
+          <h2>Your gift is ready!</h2>
+          <p className="muted small">
+            Your Secret Santa has bought your gift. Not long to wait now. See you at the reveal! 🎄
+          </p>
+        </section>
+      )}
 
       {!user.is_admin && (
         <section className="card">

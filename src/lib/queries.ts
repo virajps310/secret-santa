@@ -106,6 +106,16 @@ export async function getGiftPhotoBase64(userId: string): Promise<string | null>
   return (rows[0]?.photo_b64 as string | null | undefined) ?? null;
 }
 
+/**
+ * True once whoever holds this person as their giftee has marked the gift purchased.
+ * Returns only the flag, so the giver's identity and proof never reach the giftee.
+ */
+export async function isGiftPurchasedFor(gifteeId: string): Promise<boolean> {
+  const db = await q();
+  const rows = await db`SELECT purchased FROM users WHERE giftee_id = ${gifteeId} AND NOT is_admin`;
+  return rows[0]?.purchased === true;
+}
+
 export async function getGifteeFor(user: User): Promise<{ id: string; name: string } | null> {
   // A preset pairing stays secret, even from its Santa, until they spin.
   if (!hasRevealed(user)) return null;
