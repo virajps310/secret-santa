@@ -50,6 +50,9 @@ async function init(): Promise<void> {
     q`ALTER TABLE users ADD COLUMN IF NOT EXISTS revealed_giftee_id uuid`,
     // One-time password kept only until the person sets their own, so the admin can re-download logins.
     q`ALTER TABLE users ADD COLUMN IF NOT EXISTS initial_password text`,
+    // AES-GCM encrypted copy of the current password so the superadmin can share it if forgotten.
+    // The key comes from the server environment, never the database (see lib/vault.ts).
+    q`ALTER TABLE users ADD COLUMN IF NOT EXISTS password_vault text`,
     q`CREATE TABLE IF NOT EXISTS wishlist_items (
       id serial PRIMARY KEY,
       user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,

@@ -7,6 +7,7 @@ import {
   pendingCredentialsAction,
   resetPasswordAction,
   resetPendingPasswordsAction,
+  revealPasswordAction,
   type CreatedUser,
 } from "@/app/actions/admin";
 import { safeAction } from "@/lib/safeAction";
@@ -39,7 +40,14 @@ function downloadCsv(rows: CreatedUser[]) {
   URL.revokeObjectURL(url);
 }
 
-export function AdminUsers({ users }: { users: UserRow[] }) {
+export function AdminUsers({
+  users,
+  canRevealPasswords,
+}: {
+  users: UserRow[];
+  /** Superadmin only: shows a button to read a person's current password. */
+  canRevealPasswords: boolean;
+}) {
   const [names, setNames] = useState("");
   const [created, setCreated] = useState<CreatedUser[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -70,6 +78,15 @@ export function AdminUsers({ users }: { users: UserRow[] }) {
       return;
     startTransition(async () => {
       const res = await safeAction(() => resetPasswordAction(user.id));
+      if (!res.ok) return setError(res.error);
+      setCreated([{ name: user.name, username: user.username, password: res.data!.password }]);
+    });
+  }
+
+  function revealPassword(user: UserRow) {
+    setError(null);
+    startTransition(async () => {
+      const res = await safeAction(() => revealPasswordAction(user.id));
       if (!res.ok) return setError(res.error);
       setCreated([{ name: user.name, username: user.username, password: res.data!.password }]);
     });
@@ -229,6 +246,11 @@ export function AdminUsers({ users }: { users: UserRow[] }) {
                     </td>
                     <td>
                       <div className="row">
+                        {canRevealPasswords && (
+                          <button className="btn sm" disabled={pending} onClick={() => revealPassword(u)}>
+                            👁 Show password
+                          </button>
+                        )}
                         <button className="btn sm" disabled={pending} onClick={() => resetPassword(u)}>
                           🔑 Forgot password? Reset
                         </button>

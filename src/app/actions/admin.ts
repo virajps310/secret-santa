@@ -9,6 +9,7 @@ import { generatePassword, uniqueUsername } from "@/lib/passwords";
 import { currentPins } from "@/lib/pins";
 import { assignmentsOf, listParticipants, type Participant } from "@/lib/queries";
 import type { ActionResult } from "@/lib/types";
+import { openPassword, sealPassword } from "@/lib/vault";
 
 const MAX_BULK_USERS = 100;
 const MAX_NAME_LENGTH = 80;
@@ -74,8 +75,8 @@ export async function createUsersAction(
     await db.transaction(
       created.map(
         (u, i) =>
-          db`INSERT INTO users (username, name, password_hash, must_change, initial_password)
-             VALUES (${u.username}, ${u.name}, ${hashes[i]}, true, ${u.password})`,
+          db`INSERT INTO users (username, name, password_hash, must_change, initial_password, password_vault)
+             VALUES (${u.username}, ${u.name}, ${hashes[i]}, true, ${u.password}, ${sealPassword(u.password)})`,
       ),
     );
   } catch (err) {
@@ -99,6 +100,7 @@ export async function resetPasswordAction(
   const hash = await hashPassword(password);
   const rows = await sql()`UPDATE users
     SET password_hash = ${hash}, must_change = true, initial_password = ${password},
+        password_vault = ${sealPassword(password)},
         token_version = token_version + 1, failed_attempts = 0, locked_until = NULL
     WHERE id = ${userId} AND NOT is_admin RETURNING id`;
   if (rows.length === 0) return { ok: false, error: "User not found." };
@@ -130,6 +132,7 @@ export async function resetPendingPasswordsAction(): Promise<
       (r, i) =>
         db`UPDATE users
            SET password_hash = ${hashes[i]}, must_change = true, initial_password = ${created[i].password},
+               password_vault = ${sealPassword(created[i].password)},
                token_version = token_version + 1,
                failed_attempts = 0, locked_until = NULL
            WHERE id = ${r.id} AND NOT is_admin AND must_change`,
@@ -164,6 +167,32 @@ export async function pendingCredentialsAction(): Promise<
       missing: rows.filter((r) => !r.initial_password).map((r) => r.name),
     },
   };
+}
+
+/**
+ * Superadmin only: the participant's current password, so it can be shared if they forgot it.
+ * Read on demand for one person at a time; passwords are never sent to the page in bulk.
+ */
+export async function revealPasswordAction(
+  userId: string,
+): Promise<ActionResult<{ password: string }>> {
+  await requireSuperAdmin();
+  if (!idSchema.safeParse(userId).success) return { ok: false, error: "Bad user id." };
+  const rows = (await sql()`SELECT password_vault, initial_password FROM users
+                            WHERE id = ${userId} AND NOT is_admin`) as {
+    password_vault: string | null;
+    initial_password: string | null;
+  }[];
+  if (rows.length === 0) return { ok: false, error: "User not found." };
+  const password =
+    (rows[0].password_vault ? openPassword(rows[0].password_vault) : null) ?? rows[0].initial_password;
+  if (!password) {
+    return {
+      ok: false,
+      error: "No saved password for this person (they set it before this feature). Use Reset to issue a new one.",
+    };
+  }
+  return { ok: true, data: { password } };
 }
 
 export async function deleteUserAction(userId: string): Promise<ActionResult> {

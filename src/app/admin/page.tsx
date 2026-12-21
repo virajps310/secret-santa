@@ -64,7 +64,7 @@ export default async function AdminPage({
         <span className="badge">{user.is_superadmin ? "Super Admin" : "Admin"}</span>
       </div>
       {tab === "pairings" && <PairingsTab />}
-      {tab === "users" && <UsersTab />}
+      {tab === "users" && <UsersTab canRevealPasswords={user.is_superadmin} />}
       {tab === "wishlists" && <WishlistsTab />}
       {tab === "notices" && <NoticesTab />}
       {tab === "event" && <EventTab />}
@@ -193,7 +193,7 @@ function ProofLinks({ userId, proof }: { userId: string; proof?: GiftProofSummar
   );
 }
 
-async function UsersTab() {
+async function UsersTab({ canRevealPasswords }: { canRevealPasswords: boolean }) {
   const participants = await listParticipants();
   const rows: UserRow[] = participants.map((p) => ({
     id: p.id,
@@ -202,7 +202,7 @@ async function UsersTab() {
     // Progress only: no recipient information leaves this function.
     gift: !hasRevealed(p) ? "not-spun" : p.purchased ? "bought" : "pending",
   }));
-  return <AdminUsers users={rows} />;
+  return <AdminUsers users={rows} canRevealPasswords={canRevealPasswords} />;
 }
 
 async function WishlistsTab() {
