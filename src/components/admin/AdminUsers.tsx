@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import {
   createUsersAction,
   deleteUserAction,
@@ -44,6 +44,12 @@ export function AdminUsers({ users }: { users: UserRow[] }) {
   const [created, setCreated] = useState<CreatedUser[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const credentialsRef = useRef<HTMLElement>(null);
+
+  // The credentials card sits above the participant list; bring it into view when new ones appear.
+  useEffect(() => {
+    if (created.length > 0) credentialsRef.current?.scrollIntoView({ block: "start" });
+  }, [created]);
 
   function create() {
     setError(null);
@@ -56,7 +62,12 @@ export function AdminUsers({ users }: { users: UserRow[] }) {
   }
 
   function resetPassword(user: UserRow) {
-    if (!confirm(`Generate a new password for ${user.name}? They will be signed out.`)) return;
+    if (
+      !confirm(
+        `Generate a new password for ${user.name}? They will be signed out and their old password stops working.`,
+      )
+    )
+      return;
     startTransition(async () => {
       const res = await safeAction(() => resetPasswordAction(user.id));
       if (!res.ok) return setError(res.error);
@@ -129,7 +140,7 @@ export function AdminUsers({ users }: { users: UserRow[] }) {
       </section>
 
       {created.length > 0 && (
-        <section className="card" style={{ borderColor: "rgba(246,196,83,0.5)" }}>
+        <section ref={credentialsRef} className="card" style={{ borderColor: "rgba(246,196,83,0.5)" }}>
           <h2>🔑 Credentials</h2>
           <p className="muted small" style={{ marginBottom: 10 }}>
             Share each login privately. Until a person signs in and sets their own password, you can
@@ -219,7 +230,7 @@ export function AdminUsers({ users }: { users: UserRow[] }) {
                     <td>
                       <div className="row">
                         <button className="btn sm" disabled={pending} onClick={() => resetPassword(u)}>
-                          New password
+                          🔑 Forgot password? Reset
                         </button>
                         <button className="btn sm danger" disabled={pending} onClick={() => remove(u)}>
                           Delete
